@@ -1,0 +1,6 @@
+{
+  "name": "حِرفة — فرص عمل للصنيعية",
+  "description": "منصة متكاملة للصنيعية والفنيين للبحث عن فرص العمل القريبة وتقديم العروض وإدارة الطلبات والمحفظة وتفضيلات التخصص.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
