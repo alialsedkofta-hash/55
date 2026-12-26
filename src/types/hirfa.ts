@@ -95,6 +95,53 @@ export interface PlatformConfig {
   adminVodafoneCash?: string;
 }
 
+export type SubscriptionPlan = 'free' | 'basic' | 'pro' | 'commission_only';
+
+export type SubscriptionStatus =
+  | 'active'
+  | 'trial'
+  | 'pending_payment'
+  | 'expired'
+  | 'suspended';
+
+export type BillingCycle = 'monthly' | 'quarterly' | 'yearly' | 'per_job';
+
+export type SubscriptionPaymentMethod =
+  | 'vodafone_cash'
+  | 'instapay'
+  | 'cash'
+  | 'wallet_deduction'
+  | 'free';
+
+export interface SubscriberProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  phone: string;
+  vodafoneCashNumber: string;
+  vodafoneCashEnabled: boolean;
+  role: string;
+  primaryTrade: string;
+  availableToday: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SubscriptionRecord {
+  userId: string;
+  plan: SubscriptionPlan;
+  status: SubscriptionStatus;
+  billingCycle: BillingCycle;
+  priceEgp: number;
+  startDate: string;
+  endDate: string;
+  paymentMethod: SubscriptionPaymentMethod;
+  paymentRef: string;
+  notes: string;
+  updatedAtMs?: number;
+  hasDoc?: boolean;
+}
+
 export interface AppSettings {
   selectedTrades: TradeId[];
   radiusKm: number;

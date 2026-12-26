@@ -155,6 +155,32 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidSubscription(data, pathUserId) {
+      return data.keys().hasAll([
+          'userId', 'plan', 'status', 'billingCycle', 'priceEgp',
+          'startDate', 'endDate', 'paymentMethod', 'paymentRef',
+          'notes', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'plan', 'status', 'billingCycle', 'priceEgp',
+          'startDate', 'endDate', 'paymentMethod', 'paymentRef',
+          'notes', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == pathUserId && isValidId(data.userId) &&
+        data.plan is string && data.plan in ['free', 'basic', 'pro', 'commission_only'] &&
+        data.status is string && data.status in ['active', 'trial', 'pending_payment', 'expired', 'suspended'] &&
+        data.billingCycle is string && data.billingCycle in ['monthly', 'quarterly', 'yearly', 'per_job'] &&
+        data.priceEgp is number && data.priceEgp >= 0 && data.priceEgp <= 100000 &&
+        data.startDate is string && data.startDate.size() <= 20 &&
+        data.endDate is string && data.endDate.size() <= 20 &&
+        data.paymentMethod is string && data.paymentMethod in ['vodafone_cash', 'instapay', 'cash', 'wallet_deduction', 'free'] &&
+        data.paymentRef is string && data.paymentRef.size() <= 200 &&
+        data.notes is string && data.notes.size() <= 400 &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // ---- Platform config (doc id: 'config') ----
     match /platform/{configId} {
       allow get: if isValidId(configId) && configId == 'config' && isVerifiedUser();
@@ -313,6 +339,26 @@ service cloud.firestore {
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paymentMethod', 'settledNote', 'updatedAt']))
         );
+      allow delete: if false;
+    }
+
+    // ---- Craftsman subscriptions (admin-managed, owner read-only) ----
+    match /subscriptions/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isValidId(userId) &&
+        isAdmin() &&
+        isValidSubscription(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isAdmin() &&
+        isValidSubscription(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
       allow delete: if false;
     }
 

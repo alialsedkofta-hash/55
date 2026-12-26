@@ -338,6 +338,81 @@
         "status",
         "createdAt"
       ]
+    },
+    "SubscriptionRecord": {
+      "title": "SubscriptionRecord",
+      "description": "Craftsman subscription plan, status, billing cycle, and expiry managed by platform admin.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "basic", "pro", "commission_only"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "trial", "pending_payment", "expired", "suspended"]
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly", "quarterly", "yearly", "per_job"]
+        },
+        "priceEgp": {
+          "type": "number"
+        },
+        "startDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["vodafone_cash", "instapay", "cash", "wallet_deduction", "free"]
+        },
+        "paymentRef": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "plan",
+        "status",
+        "billingCycle",
+        "priceEgp",
+        "startDate",
+        "endDate",
+        "paymentMethod",
+        "paymentRef",
+        "notes",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -360,6 +435,10 @@
     "/platformFees/{feeId}": {
       "schema": { "$ref": "#/entities/PlatformFeeRecord" },
       "description": "Central ledger of service fees generated upon job completion."
+    },
+    "/subscriptions/{userId}": {
+      "schema": { "$ref": "#/entities/SubscriptionRecord" },
+      "description": "Admin-managed subscription details per craftsman."
     }
   }
 }

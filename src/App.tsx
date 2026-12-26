@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { CheckCircle2, Receipt } from 'lucide-react';
+import { CheckCircle2, Receipt, Users, Wallet as WalletIcon } from 'lucide-react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -40,6 +40,8 @@ import type {
   PayoutMethod,
   PlatformConfig,
   PlatformFeeRecord,
+  SubscriberProfile,
+  SubscriptionRecord,
   TabId,
   TradeId,
   TradeInfo,
@@ -61,6 +63,8 @@ import { BottomNav } from './components/BottomNav';
 import { JobsView } from './components/JobsView';
 import { RequestsView } from './components/RequestsView';
 import { WalletView } from './components/WalletView';
+import { SubscribersView } from './components/SubscribersView';
+import { MySubscriptionCard } from './components/MySubscriptionCard';
 import { SettingsView } from './components/SettingsView';
 import { TrackingMapView } from './components/TrackingMapView';
 import { ApplySheet, type SheetTab } from './components/ApplySheet';
@@ -152,6 +156,16 @@ export default function App() {
     WalletTransaction[]
   >([]);
   const [cloudFees, setCloudFees] = useState<PlatformFeeRecord[]>([]);
+  const [userPhone, setUserPhone] = useState('');
+  const [mySubscription, setMySubscription] =
+    useState<SubscriptionRecord | null>(null);
+  const [subscribers, setSubscribers] = useState<SubscriberProfile[]>([]);
+  const [allSubscriptions, setAllSubscriptions] = useState<
+    SubscriptionRecord[]
+  >([]);
+  const [walletSubView, setWalletSubView] = useState<'ledger' | 'subscribers'>(
+    'ledger'
+  );
   const [cloudProfileReady, setCloudProfileReady] = useState(false);
   const settingsRef = useRef(settings);
 
@@ -204,6 +218,11 @@ export default function App() {
         setCloudBids([]);
         setCloudTransactions([]);
         setCloudFees([]);
+        setUserPhone('');
+        setMySubscription(null);
+        setSubscribers([]);
+        setAllSubscriptions([]);
+        setWalletSubView('ledger');
         setPlatformConfig(DEFAULT_PLATFORM_CONFIG);
       }
     });
@@ -253,6 +272,7 @@ export default function App() {
           });
         } else {
           const data = snap.data();
+          setUserPhone(typeof data.phone === 'string' ? data.phone : '');
           setSettings((prev) => ({
             ...prev,
             availableToday:
@@ -462,11 +482,129 @@ export default function App() {
       }
     );
 
+    // 5. Current user's own subscription (/subscriptions/{uid})
+    const unsubMySub = onSnapshot(
+      doc(db, 'subscriptions', uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setMySubscription({
+            userId: String(data.userId ?? uid),
+            plan: (data.plan as SubscriptionRecord['plan']) ?? 'commission_only',
+            status: (data.status as SubscriptionRecord['status']) ?? 'trial',
+            billingCycle:
+              (data.billingCycle as SubscriptionRecord['billingCycle']) ??
+              'per_job',
+            priceEgp: Number(data.priceEgp ?? 0),
+            startDate: String(data.startDate ?? ''),
+            endDate: String(data.endDate ?? ''),
+            paymentMethod:
+              (data.paymentMethod as SubscriptionRecord['paymentMethod']) ??
+              'free',
+            paymentRef: String(data.paymentRef ?? ''),
+            notes: String(data.notes ?? ''),
+            updatedAtMs: timestampToMs(data.updatedAt),
+            hasDoc: true,
+          });
+        } else {
+          setMySubscription(null);
+        }
+      },
+      (error) => {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.GET,
+            `subscriptions/${uid}`
+          );
+        } catch {
+          setMySubscription(null);
+        }
+      }
+    );
+
+    // 6. Admin-only subscribers directory (/users) and all subscriptions (/subscriptions)
+    let unsubUsers: (() => void) | null = null;
+    let unsubAllSubs: (() => void) | null = null;
+
+    if (isAdmin) {
+      unsubUsers = onSnapshot(
+        query(collection(db, 'users'), limit(100)),
+        (snap) => {
+          const rows: SubscriberProfile[] = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                uid: d.id,
+                displayName: String(data.displayName ?? 'حرفي'),
+                email: String(data.email ?? ''),
+                phone: String(data.phone ?? ''),
+                vodafoneCashNumber: String(data.vodafoneCashNumber ?? ''),
+                vodafoneCashEnabled: Boolean(data.vodafoneCashEnabled),
+                role: String(data.role ?? 'craftsman'),
+                primaryTrade: String(data.primaryTrade ?? 'general'),
+                availableToday: Boolean(data.availableToday),
+                createdAtMs: timestampToMs(data.createdAt),
+                updatedAtMs: timestampToMs(data.updatedAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setSubscribers(rows);
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'users');
+          } catch {
+            showToast('تعذّر تحميل قائمة المشتركين');
+          }
+        }
+      );
+
+      unsubAllSubs = onSnapshot(
+        query(collection(db, 'subscriptions'), limit(100)),
+        (snap) => {
+          const rows: SubscriptionRecord[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              userId: String(data.userId ?? d.id),
+              plan:
+                (data.plan as SubscriptionRecord['plan']) ?? 'commission_only',
+              status: (data.status as SubscriptionRecord['status']) ?? 'trial',
+              billingCycle:
+                (data.billingCycle as SubscriptionRecord['billingCycle']) ??
+                'per_job',
+              priceEgp: Number(data.priceEgp ?? 0),
+              startDate: String(data.startDate ?? ''),
+              endDate: String(data.endDate ?? ''),
+              paymentMethod:
+                (data.paymentMethod as SubscriptionRecord['paymentMethod']) ??
+                'free',
+              paymentRef: String(data.paymentRef ?? ''),
+              notes: String(data.notes ?? ''),
+              updatedAtMs: timestampToMs(data.updatedAt),
+              hasDoc: true,
+            };
+          });
+          setAllSubscriptions(rows);
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'subscriptions');
+          } catch {
+            showToast('تعذّر تحميل بيانات الاشتراكات');
+          }
+        }
+      );
+    }
+
     return () => {
       unsubConfig();
       unsubBids();
       unsubTx();
       unsubFees();
+      unsubMySub();
+      if (unsubUsers) unsubUsers();
+      if (unsubAllSubs) unsubAllSubs();
     };
   }, [authReady, user, cloudProfileReady, isAdmin, showToast]);
 
@@ -540,6 +678,7 @@ export default function App() {
 
   const syncProfileFields = useCallback(
     async (partial: {
+      phone?: string;
       availableToday?: boolean;
       vodafoneCashNumber?: string;
       vodafoneCashEnabled?: boolean;
@@ -1222,6 +1361,55 @@ export default function App() {
     }
   };
 
+  const handleSaveMyPhone = async (phone: string) => {
+    setUserPhone(phone);
+    await syncProfileFields({ phone: phone.slice(0, 20) });
+    showToast('تم حفظ رقم الهاتف للتواصل بنجاح');
+  };
+
+  const handleSaveSubscription = async (
+    payload: Omit<SubscriptionRecord, 'updatedAtMs' | 'hasDoc'>,
+    isNew: boolean
+  ) => {
+    if (!isAdmin || !user) return;
+    const subRef = doc(db, 'subscriptions', payload.userId);
+    try {
+      if (isNew) {
+        await setDoc(subRef, {
+          ...payload,
+          updatedBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(subRef, {
+          plan: payload.plan,
+          status: payload.status,
+          billingCycle: payload.billingCycle,
+          priceEgp: payload.priceEgp,
+          startDate: payload.startDate,
+          endDate: payload.endDate,
+          paymentMethod: payload.paymentMethod,
+          paymentRef: payload.paymentRef,
+          notes: payload.notes,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      showToast('تم حفظ تفاصيل اشتراك الحرفي بنجاح');
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.WRITE,
+          `subscriptions/${payload.userId}`
+        );
+      } catch {
+        showToast('تعذّر حفظ تفاصيل الاشتراك، تأكد من صلاحيات المدير');
+      }
+    }
+  };
+
   const pendingCount = useMemo(
     () => activeBids.filter((b) => b.status === 'pending').length,
     [activeBids]
@@ -1372,25 +1560,74 @@ export default function App() {
                   void handleSignOut();
                 }}
               />
-              <WalletView
-                transactions={activeTransactions}
-                vodafoneCashNumber={settings.vodafoneCashNumber}
-                vodafoneCashEnabled={settings.vodafoneCashEnabled}
-                onSaveVodafoneCash={handleSaveVodafoneCash}
-                onWithdraw={(payload) => {
-                  void handleWithdrawFunds(payload);
-                }}
-                isSignedIn={isVerifiedSignedIn}
-                isAdmin={isAdmin}
-                platformConfig={platformConfig}
-                fees={cloudFees}
-                onSignIn={() => {
-                  void handleSignIn();
-                }}
-                onUpdateConfig={handleUpdatePlatformConfig}
-                onUpdateFeeNote={handleUpdateFeeNote}
-                onAdminSettleFee={handleAdminSettleFee}
-              />
+
+              {isAdmin && (
+                <div
+                  role="tablist"
+                  aria-label="أقسام الإدارة والمحفظة"
+                  className="grid grid-cols-2 gap-2 p-1 rounded-[14px] bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={walletSubView === 'ledger'}
+                    onClick={() => setWalletSubView('ledger')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 min-h-[42px] rounded-[10px] font-body font-bold text-[13px] cursor-pointer transition-colors ${
+                      walletSubView === 'ledger'
+                        ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
+                        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                    }`}
+                  >
+                    <WalletIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>المحفظة والرسوم</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={walletSubView === 'subscribers'}
+                    onClick={() => setWalletSubView('subscribers')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 min-h-[42px] rounded-[10px] font-body font-bold text-[13px] cursor-pointer transition-colors ${
+                      walletSubView === 'subscribers'
+                        ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
+                        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                    }`}
+                  >
+                    <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>المشتركون ({subscribers.length})</span>
+                  </button>
+                </div>
+              )}
+
+              {isAdmin && walletSubView === 'subscribers' ? (
+                <SubscribersView
+                  subscribers={subscribers}
+                  subscriptions={allSubscriptions}
+                  fees={cloudFees}
+                  trades={trades}
+                  adminEmail={ADMIN_EMAIL}
+                  onSaveSubscription={handleSaveSubscription}
+                />
+              ) : (
+                <WalletView
+                  transactions={activeTransactions}
+                  vodafoneCashNumber={settings.vodafoneCashNumber}
+                  vodafoneCashEnabled={settings.vodafoneCashEnabled}
+                  onSaveVodafoneCash={handleSaveVodafoneCash}
+                  onWithdraw={(payload) => {
+                    void handleWithdrawFunds(payload);
+                  }}
+                  isSignedIn={isVerifiedSignedIn}
+                  isAdmin={isAdmin}
+                  platformConfig={platformConfig}
+                  fees={cloudFees}
+                  onSignIn={() => {
+                    void handleSignIn();
+                  }}
+                  onUpdateConfig={handleUpdatePlatformConfig}
+                  onUpdateFeeNote={handleUpdateFeeNote}
+                  onAdminSettleFee={handleAdminSettleFee}
+                />
+              )}
             </div>
           )}
 
@@ -1408,6 +1645,37 @@ export default function App() {
                   void handleSignOut();
                 }}
               />
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWalletSubView('subscribers');
+                    handleSelectTab('wallet');
+                  }}
+                  className="w-full rounded-[16px] p-4 bg-light-secondary-container/50 dark:bg-dark-secondary-container/35 border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-3 text-right cursor-pointer hover:opacity-95 transition-opacity"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="w-10 h-10 rounded-[12px] bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center shrink-0">
+                      <Users className="w-5 h-5" aria-hidden="true" />
+                    </span>
+                    <div className="flex flex-col">
+                      <span className="font-title font-bold text-[15px] text-light-on-surface dark:text-dark-on-surface">
+                        إدارة المشتركين وتفاصيل الاشتراكات ({subscribers.length})
+                      </span>
+                      <span className="font-body text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        عرض جميع الحرفيين، بيانات التواصل، الباقات، التواريخ، والرسوم
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              )}
+              {isVerifiedSignedIn && (
+                <MySubscriptionCard
+                  subscription={mySubscription}
+                  phone={userPhone}
+                  onSavePhone={handleSaveMyPhone}
+                />
+              )}
               <PWAInstallButton variant="banner" />
               <SettingsView
                 settings={settings}
