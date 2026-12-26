@@ -1,6 +1,7 @@
 import { LogIn, UserCheck, Wrench } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { TabId } from '../types/hirfa';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AppHeaderProps {
   activeTab: TabId;
@@ -118,6 +119,9 @@ export function AppHeader({
               {availableToday ? 'متاح اليوم' : 'غير متاح'}
             </span>
           </button>
+
+          {/* Compact Free Install Button (PWA) */}
+          <PWAInstallButton variant="compact" />
 
           {/* Craftsman Auth Button */}
           {user ? (

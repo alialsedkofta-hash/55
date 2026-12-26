@@ -55,6 +55,8 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppHeader } from './components/AppHeader';
 import { AuthBanner } from './components/AuthBanner';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { BottomNav } from './components/BottomNav';
 import { JobsView } from './components/JobsView';
 import { RequestsView } from './components/RequestsView';
@@ -1406,6 +1408,7 @@ export default function App() {
                   void handleSignOut();
                 }}
               />
+              <PWAInstallButton variant="banner" />
               <SettingsView
                 settings={settings}
                 trades={trades}
@@ -1457,6 +1460,8 @@ export default function App() {
           onSave={handleSaveJob}
           onDelete={handleDeleteJob}
         />
+
+        <OfflineIndicator />
 
         {/* Toast Feedback */}
         {toast && (
