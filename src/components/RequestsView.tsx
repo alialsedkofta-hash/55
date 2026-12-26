@@ -6,17 +6,34 @@ import {
   Trash2,
   ClipboardList,
   MapPin,
+  Percent,
+  X,
+  Copy,
+  Check,
 } from 'lucide-react';
-import type { BidRequest, BidStatus, TradeInfo } from '../types/hirfa';
+import type {
+  BidRequest,
+  BidStatus,
+  FeePaymentMethod,
+  TradeInfo,
+} from '../types/hirfa';
 import { formatCurrencyEGP } from '../utils/format';
 
 interface RequestsViewProps {
   bids: BidRequest[];
   trades: TradeInfo[];
+  feePercent: number;
+  adminName?: string;
+  adminPhone?: string;
+  adminVodafoneCash?: string;
   onOpenBidSheet: (bid: BidRequest) => void;
   onWithdrawBid: (bidId: string) => void;
   onAcceptBid: (bidId: string) => void;
-  onCompleteBid: (bidId: string) => void;
+  onCompleteBid: (
+    bidId: string,
+    paymentMethod: FeePaymentMethod,
+    settledNote: string
+  ) => void;
   onTrackOnMap: (jobId: string) => void;
   onGoToJobs: () => void;
 }
@@ -53,9 +70,20 @@ const STATUS_META: Record<
   },
 };
 
+const FEE_METHODS: { id: FeePaymentMethod; label: string }[] = [
+  { id: 'wallet_deduction', label: 'خصم من المحفظة' },
+  { id: 'vodafone_cash', label: 'فودافون كاش' },
+  { id: 'instapay', label: 'إنستا باي' },
+  { id: 'cash', label: 'نقداً' },
+];
+
 export function RequestsView({
   bids,
   trades,
+  feePercent,
+  adminName,
+  adminPhone,
+  adminVodafoneCash,
   onOpenBidSheet,
   onWithdrawBid,
   onAcceptBid,
@@ -64,6 +92,29 @@ export function RequestsView({
   onGoToJobs,
 }: RequestsViewProps) {
   const [filter, setFilter] = useState<'all' | BidStatus>('all');
+  const [completingBid, setCompletingBid] = useState<BidRequest | null>(null);
+  const [feeMethod, setFeeMethod] =
+    useState<FeePaymentMethod>('wallet_deduction');
+  const [feeNote, setFeeNote] = useState('');
+  const [copiedVf, setCopiedVf] = useState(false);
+
+  const handleCopyVf = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = value;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setCopiedVf(true);
+    window.setTimeout(() => setCopiedVf(false), 2000);
+  };
 
   const counts = useMemo(() => {
     return {
@@ -206,29 +257,46 @@ export function RequestsView({
                   )}
 
                   {bid.status === 'accepted' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => onCompleteBid(bid.id)}
-                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[12px] bg-success text-on-success font-body font-bold text-[13px] hover:opacity-95 transition-opacity cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>تم الإنجاز والتحويل للمحفظة</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onTrackOnMap(bid.jobId)}
-                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] rounded-[12px] bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-body font-bold text-[13px] cursor-pointer whitespace-nowrap"
-                      >
-                        <MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>تتبع على الخريطة</span>
-                      </button>
-                    </>
+                    <div className="w-full flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[10px] bg-light-surface-container-low dark:bg-dark-surface-container-low text-[12px] font-body">
+                        <span className="inline-flex items-center gap-1 text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          <Percent className="w-3.5 h-3.5 text-light-primary dark:text-dark-primary" aria-hidden="true" />
+                          <span>رسوم الخدمة ({feePercent}%): {formatCurrencyEGP(Math.round((bid.offeredAmount * feePercent) / 100))}</span>
+                        </span>
+                        <span className="font-bold text-light-primary dark:text-dark-primary tabular-nums">
+                          الصافي: {formatCurrencyEGP(bid.offeredAmount - Math.round((bid.offeredAmount * feePercent) / 100))}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCompletingBid(bid);
+                            setFeeMethod('wallet_deduction');
+                            setFeeNote('');
+                          }}
+                          className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[12px] bg-success text-on-success font-body font-bold text-[13px] hover:opacity-95 transition-opacity cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>إنجاز العمل وتحصيل الرسوم</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onTrackOnMap(bid.jobId)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] rounded-[12px] bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-body font-bold text-[13px] cursor-pointer whitespace-nowrap"
+                        >
+                          <MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>تتبع على الخريطة</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
 
                   {bid.status === 'completed' && (
-                    <span className="font-body text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      تم تسليم العمل وإضافة {formatCurrencyEGP(bid.offeredAmount)} إلى المحفظة.
+                    <span className="font-body text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                      {bid.feeAmount !== undefined && bid.netAmount !== undefined
+                        ? `تم التسليم · الصافي للمحفظة ${formatCurrencyEGP(bid.netAmount)} (رسوم المنصة: ${formatCurrencyEGP(bid.feeAmount)}).`
+                        : `تم تسليم العمل وإضافة ${formatCurrencyEGP(bid.offeredAmount)} إلى المحفظة.`}
                     </span>
                   )}
                 </div>
@@ -259,6 +327,183 @@ export function RequestsView({
           </button>
         </div>
       )}
+
+      {/* Completion & Fee Collection Confirmation Modal */}
+      {completingBid && (() => {
+        const feeAmount = Math.round(
+          (completingBid.offeredAmount * feePercent) / 100
+        );
+        const netAmount = completingBid.offeredAmount - feeAmount;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="complete-fee-title"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              className="fixed inset-0 bg-black/50 backdrop-blur-xs animate-fade-in"
+              onClick={() => setCompletingBid(null)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 w-full sm:max-w-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest rounded-t-[24px] sm:rounded-[20px] border border-light-outline-variant dark:border-dark-outline-variant shadow-xl animate-sheet-up p-5 flex flex-col gap-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-col gap-0.5">
+                  <h2
+                    id="complete-fee-title"
+                    className="font-headline font-bold text-[18px] text-light-on-surface dark:text-dark-on-surface"
+                  >
+                    تأكيد إنجاز العمل وتحصيل الرسوم
+                  </h2>
+                  <p className="font-body text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {completingBid.jobTitle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCompletingBid(null)}
+                  aria-label="إغلاق نافذة التأكيد"
+                  className="w-9 h-9 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-5 h-5" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="rounded-[14px] p-3.5 bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-col gap-2 font-body text-[14px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    إجمالي قيمة العمل
+                  </span>
+                  <span className="font-bold tabular-nums">
+                    {formatCurrencyEGP(completingBid.offeredAmount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-light-tertiary dark:text-dark-tertiary">
+                  <span>رسوم المنصة ({feePercent}%)</span>
+                  <span className="font-bold tabular-nums">
+                    - {formatCurrencyEGP(feeAmount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary font-bold text-[16px]">
+                  <span>صافي المستحق لمحفظتك</span>
+                  <span className="tabular-nums">
+                    {formatCurrencyEGP(netAmount)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="font-body font-bold text-[13px] text-light-on-surface dark:text-dark-on-surface">
+                  طريقة تسوية رسوم المنصة
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {FEE_METHODS.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setFeeMethod(m.id)}
+                      className={`py-2 px-3 min-h-[40px] rounded-[10px] font-body text-[12px] font-bold cursor-pointer ${
+                        feeMethod === m.id
+                          ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                          : 'bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-body font-bold text-[12px] text-light-on-surface dark:text-dark-on-surface">
+                  رقم مرجع التحويل أو ملاحظة (اختياري)
+                </span>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={feeNote}
+                  onChange={(e) => setFeeNote(e.target.value)}
+                  placeholder="مثال: تم التحويل من رقم 010XXXXXXXX"
+                  className="px-3.5 py-2.5 rounded-[10px] bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant font-body text-[13px]"
+                />
+              </label>
+
+              {(adminName || adminPhone || adminVodafoneCash) && (
+                <div className="rounded-[12px] p-3 bg-light-secondary-container/40 dark:bg-dark-secondary-container/25 border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-1.5 font-body text-[12px]">
+                  <span className="font-bold text-light-on-surface dark:text-dark-on-surface">
+                    بيانات مدير المنصة لسداد الرسوم:
+                  </span>
+                  {adminName && (
+                    <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      الاسم: <strong className="text-light-on-surface dark:text-dark-on-surface">{adminName}</strong>
+                    </span>
+                  )}
+                  {adminPhone && (
+                    <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      الهاتف:{' '}
+                      <strong dir="ltr" className="text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                        {adminPhone}
+                      </strong>
+                    </span>
+                  )}
+                  {adminVodafoneCash && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        فودافون كاش:{' '}
+                        <strong dir="ltr" className="text-light-primary dark:text-dark-primary tabular-nums">
+                          {adminVodafoneCash}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyVf(adminVodafoneCash)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary font-bold text-[11px] cursor-pointer"
+                      >
+                        {copiedVf ? (
+                          <>
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                            <span>تم النسخ</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                            <span>نسخ الرقم</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <p className="font-body text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                تُسجَّل الرسوم بحالة «مستحقة للتحصيل» وتُخصم من سجل المحفظة الداخلي، ثم يؤكد مدير المنصة الاستلام.
+              </p>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCompleteBid(completingBid.id, feeMethod, feeNote.trim());
+                    setCompletingBid(null);
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-3 min-h-[46px] rounded-[12px] bg-success text-on-success font-body font-bold text-[14px] cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>تأكيد الإنجاز وتسجيل الرسوم</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompletingBid(null)}
+                  className="px-4 py-3 min-h-[46px] rounded-[12px] border border-light-outline-variant dark:border-dark-outline-variant font-body font-bold text-[13px] cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

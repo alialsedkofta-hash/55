@@ -1,4 +1,5 @@
-import { Wrench } from 'lucide-react';
+import { LogIn, UserCheck, Wrench } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type { TabId } from '../types/hirfa';
 
 interface AppHeaderProps {
@@ -7,6 +8,10 @@ interface AppHeaderProps {
   availableToday: boolean;
   onToggleAvailability: () => void;
   pendingCount: number;
+  user: User | null;
+  signingIn: boolean;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
 const NAV_ITEMS: { id: TabId; label: string }[] = [
@@ -23,6 +28,10 @@ export function AppHeader({
   availableToday,
   onToggleAvailability,
   pendingCount,
+  user,
+  signingIn,
+  onSignIn,
+  onSignOut,
 }: AppHeaderProps) {
   return (
     <header className="sticky top-0 z-30 bg-light-surface-container-lowest/95 dark:bg-dark-surface-container-lowest/95 backdrop-blur-md border-b border-light-outline-variant dark:border-dark-outline-variant px-5 lg:px-8 py-3">
@@ -84,30 +93,57 @@ export function AppHeader({
           })}
         </nav>
 
-        {/* Availability Switch (Matches Stitch export) */}
-        <button
-          type="button"
-          role="switch"
-          aria-checked={availableToday}
-          onClick={onToggleAvailability}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full border transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary ${
-            availableToday
-              ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container border-light-outline-variant dark:border-dark-outline-variant'
-              : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`w-2 h-2 rounded-full shrink-0 ${
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Availability Switch */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={availableToday}
+            onClick={onToggleAvailability}
+            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full border transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary ${
               availableToday
-                ? 'bg-success'
-                : 'bg-light-outline dark:bg-dark-outline'
+                ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container border-light-outline-variant dark:border-dark-outline-variant'
+                : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant'
             }`}
-          />
-          <span className="font-body font-medium text-[12px]">
-            {availableToday ? 'متاح اليوم' : 'غير متاح'}
-          </span>
-        </button>
+          >
+            <span
+              aria-hidden="true"
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                availableToday
+                  ? 'bg-success'
+                  : 'bg-light-outline dark:bg-dark-outline'
+              }`}
+            />
+            <span className="font-body font-medium text-[12px]">
+              {availableToday ? 'متاح اليوم' : 'غير متاح'}
+            </span>
+          </button>
+
+          {/* Craftsman Auth Button */}
+          {user ? (
+            <button
+              type="button"
+              onClick={onSignOut}
+              title={`تسجيل الخروج (${user.email ?? ''})`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-body font-bold text-[12px] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <UserCheck className="w-3.5 h-3.5 text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true" />
+              <span className="max-w-[84px] truncate">
+                {user.displayName?.split(' ')[0] || 'حسابي'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={onSignIn}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-body font-bold text-[12px] disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{signingIn ? '...' : 'دخول'}</span>
+            </button>
+          )}
+        </div>
       </div>
     </header>
   );

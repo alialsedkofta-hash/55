@@ -1,0 +1,329 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Primitive helpers ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'alialsedkofta@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function expectedFeePercent() {
+      return exists(/databases/$(database)/documents/platform/config)
+        ? get(/databases/$(database)/documents/platform/config).data.feePercent
+        : 10;
+    }
+
+    // ---- Validation blueprints ----
+    function isValidPlatformConfig(data) {
+      return data.keys().hasAll(['feePercent', 'paymentInstructions', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['feePercent', 'paymentInstructions', 'adminName', 'adminPhone', 'adminVodafoneCash', 'updatedBy', 'updatedAt']) &&
+        data.feePercent is number && data.feePercent >= 0 && data.feePercent <= 30 &&
+        data.paymentInstructions is string && data.paymentInstructions.size() <= 300 &&
+        (!('adminName' in data) || (data.adminName is string && data.adminName.size() <= 100)) &&
+        (!('adminPhone' in data) || (data.adminPhone is string && data.adminPhone.size() <= 20)) &&
+        (!('adminVodafoneCash' in data) || (data.adminVodafoneCash is string && data.adminVodafoneCash.size() <= 15)) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, pathUserId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'phone',
+          'vodafoneCashNumber', 'vodafoneCashEnabled',
+          'role', 'primaryTrade', 'availableToday',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'phone',
+          'vodafoneCashNumber', 'vodafoneCashEnabled',
+          'role', 'primaryTrade', 'availableToday',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == pathUserId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.phone is string && data.phone.size() <= 20 &&
+        data.vodafoneCashNumber is string && data.vodafoneCashNumber.size() <= 15 &&
+        data.vodafoneCashEnabled is bool &&
+        data.role is string && data.role == 'craftsman' &&
+        data.primaryTrade is string && data.primaryTrade.size() <= 60 &&
+        data.availableToday is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBid(data, pathUserId) {
+      return data.keys().hasAll([
+          'userId', 'jobId', 'jobTitle', 'trade', 'district', 'clientName',
+          'offeredAmount', 'estimatedStart', 'note', 'status',
+          'feePercent', 'feeAmount', 'netAmount', 'createdAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'jobId', 'jobTitle', 'trade', 'district', 'clientName',
+          'offeredAmount', 'estimatedStart', 'note', 'status',
+          'feePercent', 'feeAmount', 'netAmount', 'createdAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == pathUserId && isValidId(data.userId) &&
+        data.jobId is string && isValidId(data.jobId) &&
+        data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 160 &&
+        data.trade is string && data.trade.size() >= 1 && data.trade.size() <= 60 &&
+        data.district is string && data.district.size() >= 1 && data.district.size() <= 80 &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100 &&
+        data.offeredAmount is number && data.offeredAmount >= 100 && data.offeredAmount <= 500000 &&
+        data.estimatedStart is string && data.estimatedStart.size() >= 1 && data.estimatedStart.size() <= 80 &&
+        data.note is string && data.note.size() <= 500 &&
+        data.status is string && data.status in ['pending', 'accepted', 'completed', 'rejected'] &&
+        data.feePercent is number && data.feePercent >= 0 && data.feePercent <= 30 &&
+        data.feeAmount is number && data.feeAmount >= 0 && data.feeAmount <= 150000 &&
+        data.netAmount is number && data.netAmount >= 0 && data.netAmount <= 500000 &&
+        data.feeAmount + data.netAmount == data.offeredAmount &&
+        data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformFee(data) {
+      return data.keys().hasAll([
+          'userId', 'craftsmanName', 'bidId', 'jobTitle',
+          'grossAmount', 'feePercent', 'feeAmount', 'netAmount',
+          'paymentStatus', 'paymentMethod', 'settledNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'craftsmanName', 'bidId', 'jobTitle',
+          'grossAmount', 'feePercent', 'feeAmount', 'netAmount',
+          'paymentStatus', 'paymentMethod', 'settledNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.craftsmanName is string && data.craftsmanName.size() >= 1 && data.craftsmanName.size() <= 100 &&
+        data.bidId is string && isValidId(data.bidId) &&
+        data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 160 &&
+        data.grossAmount is number && data.grossAmount >= 100 && data.grossAmount <= 500000 &&
+        data.feePercent is number && data.feePercent >= 0 && data.feePercent <= 30 &&
+        data.feeAmount is number && data.feeAmount >= 0 && data.feeAmount <= 150000 &&
+        data.netAmount is number && data.netAmount >= 0 && data.netAmount <= 500000 &&
+        data.feeAmount + data.netAmount == data.grossAmount &&
+        data.paymentStatus is string && data.paymentStatus in ['pending_settlement', 'paid', 'waived'] &&
+        data.paymentMethod is string && data.paymentMethod in ['wallet_deduction', 'vodafone_cash', 'instapay', 'cash'] &&
+        data.settledNote is string && data.settledNote.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWalletTx(data, pathUserId) {
+      return data.keys().hasAll([
+          'userId', 'type', 'title', 'subtitle', 'amount', 'dateLabel', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'type', 'title', 'subtitle', 'amount', 'dateLabel', 'status', 'createdAt'
+        ]) &&
+        data.userId is string && data.userId == pathUserId && isValidId(data.userId) &&
+        data.type is string && data.type in ['earning', 'fee', 'withdrawal'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.subtitle is string && data.subtitle.size() <= 200 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 500000 &&
+        data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 40 &&
+        data.status is string && data.status in ['completed', 'pending'] &&
+        data.createdAt is timestamp;
+    }
+
+    // ---- Platform config (doc id: 'config') ----
+    match /platform/{configId} {
+      allow get: if isValidId(configId) && configId == 'config' && isVerifiedUser();
+      allow list: if false;
+      allow create: if isValidId(configId) && configId == 'config' &&
+        isAdmin() &&
+        isValidPlatformConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && configId == 'config' &&
+        isAdmin() &&
+        isValidPlatformConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['feePercent', 'paymentInstructions', 'adminName', 'adminPhone', 'adminVodafoneCash', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---- Private craftsman profiles & subcollections ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().role == 'craftsman' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isVerifiedUser() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().role == existing().role &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'phone', 'vodafoneCashNumber', 'vodafoneCashEnabled',
+            'primaryTrade', 'availableToday', 'updatedAt'
+          ])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'phone', 'primaryTrade', 'availableToday', 'updatedAt'
+          ]))
+        );
+      allow delete: if false;
+
+      // Craftsman bids subcollection (Master Gate checks parent profile exists)
+      match /bids/{bidId} {
+        allow get: if isValidId(userId) && isValidId(bidId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(bidId) &&
+          isOwner(userId) &&
+          isValidBid(incoming(), userId) &&
+          incoming().status == 'pending' &&
+          incoming().feeAmount == 0 &&
+          incoming().netAmount == incoming().offeredAmount &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(bidId) &&
+          isVerifiedUser() &&
+          isValidBid(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().jobId == existing().jobId &&
+          incoming().offeredAmount == existing().offeredAmount &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Action: accept pending bid
+            (isOwner(userId) &&
+              existing().status == 'pending' &&
+              incoming().status == 'accepted' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            // Action: complete accepted bid atomically with platformFees/{bidId}
+            (isOwner(userId) &&
+              existing().status == 'accepted' &&
+              incoming().status == 'completed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'feePercent', 'feeAmount', 'netAmount', 'updatedAt']) &&
+              existsAfter(/databases/$(database)/documents/platformFees/$(bidId)) &&
+              getAfter(/databases/$(database)/documents/platformFees/$(bidId)).data.userId == userId &&
+              getAfter(/databases/$(database)/documents/platformFees/$(bidId)).data.feePercent == incoming().feePercent &&
+              getAfter(/databases/$(database)/documents/platformFees/$(bidId)).data.feeAmount == incoming().feeAmount &&
+              getAfter(/databases/$(database)/documents/platformFees/$(bidId)).data.grossAmount == incoming().offeredAmount) ||
+            // Admin override
+            isAdmin()
+          );
+        allow delete: if isValidId(userId) && isValidId(bidId) &&
+          isOwner(userId) &&
+          existing().status == 'pending';
+      }
+
+      // Craftsman wallet transactions subcollection
+      match /transactions/{txId} {
+        allow get: if isValidId(userId) && isValidId(txId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(txId) &&
+          isOwner(userId) &&
+          isValidWalletTx(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(txId) &&
+          isVerifiedUser() &&
+          isValidWalletTx(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().type == existing().type &&
+          incoming().amount == existing().amount &&
+          incoming().createdAt == existing().createdAt && (
+            (isOwner(userId) &&
+              existing().status == 'pending' &&
+              incoming().status == 'completed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'subtitle', 'dateLabel'])) ||
+            isAdmin()
+          );
+        allow delete: if false;
+      }
+    }
+
+    // ---- Central platform fees ledger ----
+    match /platformFees/{feeId} {
+      allow get: if isValidId(feeId) && isVerifiedUser() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isValidId(feeId) &&
+        isVerifiedUser() &&
+        isValidPlatformFee(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().bidId == feeId &&
+        incoming().paymentStatus == 'pending_settlement' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().feePercent == expectedFeePercent() &&
+        incoming().feeAmount >= (incoming().grossAmount * incoming().feePercent / 100) - 1 &&
+        incoming().feeAmount <= (incoming().grossAmount * incoming().feePercent / 100) + 1 &&
+        existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bids/$(feeId)) &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bids/$(feeId)).data.status == 'completed' &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bids/$(feeId)).data.offeredAmount == incoming().grossAmount &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bids/$(feeId)).data.feeAmount == incoming().feeAmount;
+      allow update: if isValidId(feeId) &&
+        isVerifiedUser() &&
+        isValidPlatformFee(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().bidId == existing().bidId &&
+        incoming().grossAmount == existing().grossAmount &&
+        incoming().feePercent == existing().feePercent &&
+        incoming().feeAmount == existing().feeAmount &&
+        incoming().netAmount == existing().netAmount &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Craftsman can attach settlement method / transfer reference while pending
+          (existing().userId == request.auth.uid &&
+            existing().paymentStatus == 'pending_settlement' &&
+            incoming().paymentStatus == 'pending_settlement' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'settledNote', 'updatedAt'])) ||
+          // Admin marks fee paid / waived or updates note
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paymentMethod', 'settledNote', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Admin registry is server/console managed only
+    match /admins/{adminUid} {
+      allow read, write: if false;
+    }
+
+    // Startup connectivity check target (intentionally denied to prove server response)
+    match /test/connection {
+      allow read, write: if false;
+    }
+  }
+}

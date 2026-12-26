@@ -8,6 +8,14 @@ export type BidStatus = 'pending' | 'accepted' | 'completed' | 'rejected';
 
 export type PayoutMethod = 'vodafone_cash' | 'instapay' | 'bank_transfer';
 
+export type FeePaymentStatus = 'pending_settlement' | 'paid' | 'waived';
+
+export type FeePaymentMethod =
+  | 'wallet_deduction'
+  | 'vodafone_cash'
+  | 'instapay'
+  | 'cash';
+
 export interface TradeInfo {
   id: TradeId;
   label: string;
@@ -48,16 +56,43 @@ export interface BidRequest {
   note: string;
   status: BidStatus;
   createdAt: string;
+  feePercent?: number;
+  feeAmount?: number;
+  netAmount?: number;
 }
 
 export interface WalletTransaction {
   id: string;
-  type: 'earning' | 'withdrawal';
+  type: 'earning' | 'fee' | 'withdrawal';
   title: string;
   subtitle: string;
   amount: number;
   date: string;
   status: 'completed' | 'pending';
+}
+
+export interface PlatformFeeRecord {
+  id: string;
+  userId: string;
+  craftsmanName: string;
+  bidId: string;
+  jobTitle: string;
+  grossAmount: number;
+  feePercent: number;
+  feeAmount: number;
+  netAmount: number;
+  paymentStatus: FeePaymentStatus;
+  paymentMethod: FeePaymentMethod;
+  settledNote: string;
+  createdAtLabel?: string;
+}
+
+export interface PlatformConfig {
+  feePercent: number;
+  paymentInstructions: string;
+  adminName?: string;
+  adminPhone?: string;
+  adminVodafoneCash?: string;
 }
 
 export interface AppSettings {

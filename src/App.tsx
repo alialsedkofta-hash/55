@@ -1,10 +1,45 @@
-import { useEffect, useState, useCallback } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { CheckCircle2, Receipt } from 'lucide-react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type Timestamp,
+} from 'firebase/firestore';
+import {
+  ADMIN_EMAIL,
+  DEFAULT_FEE_PERCENT,
+  OperationType,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+} from './firebase';
 import type {
   AppSettings,
   BidRequest,
+  FeePaymentMethod,
+  FeePaymentStatus,
   Job,
   PayoutMethod,
+  PlatformConfig,
+  PlatformFeeRecord,
   TabId,
   TradeId,
   TradeInfo,
@@ -17,7 +52,9 @@ import {
   INITIAL_TRANSACTIONS,
   TRADES,
 } from './data/seedData';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppHeader } from './components/AppHeader';
+import { AuthBanner } from './components/AuthBanner';
 import { BottomNav } from './components/BottomNav';
 import { JobsView } from './components/JobsView';
 import { RequestsView } from './components/RequestsView';
@@ -36,6 +73,15 @@ const STORAGE_KEYS = {
   savedJobs: 'hirfa_saved_jobs_v1',
 };
 
+const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
+  feePercent: DEFAULT_FEE_PERCENT,
+  paymentInstructions:
+    'يتم تسجيل رسوم المنصة تلقائياً عند إنهاء العمل، ويمكن تسويتها عبر فودافون كاش أو إنستا باي أو نقداً ثم يؤكد مدير المنصة الاستلام.',
+  adminName: '',
+  adminPhone: '',
+  adminVodafoneCash: '',
+};
+
 function readStorage<T>(key: string, fallback: T): T {
   try {
     const raw = window.localStorage.getItem(key);
@@ -44,6 +90,19 @@ function readStorage<T>(key: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function toSafeId(raw: string, fallback: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function timestampToMs(val: unknown): number {
+  if (val && typeof val === 'object' && 'toMillis' in val) {
+    const fn = (val as Timestamp).toMillis;
+    if (typeof fn === 'function') return fn.call(val);
+  }
+  return 0;
 }
 
 const PAYOUT_NAMES: Record<PayoutMethod, string> = {
@@ -58,10 +117,12 @@ export default function App() {
     ...DEFAULT_SETTINGS,
     ...readStorage<Partial<AppSettings>>(STORAGE_KEYS.settings, {}),
   }));
-  const [bids, setBids] = useState<BidRequest[]>(() =>
+  const [localBids, setLocalBids] = useState<BidRequest[]>(() =>
     readStorage<BidRequest[]>(STORAGE_KEYS.bids, INITIAL_BIDS)
   );
-  const [transactions, setTransactions] = useState<WalletTransaction[]>(() =>
+  const [localTransactions, setLocalTransactions] = useState<
+    WalletTransaction[]
+  >(() =>
     readStorage<WalletTransaction[]>(
       STORAGE_KEYS.transactions,
       INITIAL_TRANSACTIONS
@@ -76,6 +137,26 @@ export default function App() {
   const [savedJobIds, setSavedJobIds] = useState<string[]>(() =>
     readStorage<string[]>(STORAGE_KEYS.savedJobs, [])
   );
+
+  // Firebase Auth & Cloud State
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [platformConfig, setPlatformConfig] = useState<PlatformConfig>(
+    DEFAULT_PLATFORM_CONFIG
+  );
+  const [cloudBids, setCloudBids] = useState<BidRequest[]>([]);
+  const [cloudTransactions, setCloudTransactions] = useState<
+    WalletTransaction[]
+  >([]);
+  const [cloudFees, setCloudFees] = useState<PlatformFeeRecord[]>([]);
+  const [cloudProfileReady, setCloudProfileReady] = useState(false);
+  const settingsRef = useRef(settings);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
   const [applyingJob, setApplyingJob] = useState<Job | null>(null);
   const [sheetTab, setSheetTab] = useState<SheetTab>('bid');
   const [jobFormOpen, setJobFormOpen] = useState(false);
@@ -84,13 +165,23 @@ export default function App() {
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const isVerifiedSignedIn = Boolean(user && user.emailVerified);
+  const isAdmin = Boolean(
+    user && user.emailVerified && user.email === ADMIN_EMAIL
+  );
+
+  const activeBids = isVerifiedSignedIn ? cloudBids : localBids;
+  const activeTransactions = isVerifiedSignedIn
+    ? cloudTransactions
+    : localTransactions;
+
   const showToast = useCallback((message: string) => {
     setToast(message);
   }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 2800);
+    const timer = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -101,7 +192,283 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
   }, []);
 
-  // Persist state to localStorage
+  // Auth listener
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setCloudProfileReady(false);
+        setCloudBids([]);
+        setCloudTransactions([]);
+        setCloudFees([]);
+        setPlatformConfig(DEFAULT_PLATFORM_CONFIG);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Ensure /users/{uid} profile exists and sync preferences back
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (!user.emailVerified || !user.email) {
+      setCloudProfileReady(false);
+      showToast('يرجى التحقق من بريدك الإلكتروني لاستخدام المزامنة السحابية');
+      return;
+    }
+
+    let cancelled = false;
+    const profileRef = doc(db, 'users', user.uid);
+
+    const ensureProfile = async () => {
+      try {
+        const snap = await getDoc(profileRef);
+        if (cancelled) return;
+
+        if (!snap.exists()) {
+          const cur = settingsRef.current;
+          const displayName = (
+            user.displayName?.trim() ||
+            user.email?.split('@')[0] ||
+            'حرفي'
+          ).slice(0, 100);
+          const primaryTrade = (cur.selectedTrades[0] || 'general').slice(
+            0,
+            60
+          );
+          await setDoc(profileRef, {
+            uid: user.uid,
+            displayName,
+            email: user.email,
+            phone: '',
+            vodafoneCashNumber: (cur.vodafoneCashNumber || '').slice(0, 15),
+            vodafoneCashEnabled: Boolean(cur.vodafoneCashEnabled),
+            role: 'craftsman',
+            primaryTrade,
+            availableToday: Boolean(cur.availableToday),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const data = snap.data();
+          setSettings((prev) => ({
+            ...prev,
+            availableToday:
+              typeof data.availableToday === 'boolean'
+                ? data.availableToday
+                : prev.availableToday,
+            vodafoneCashNumber:
+              typeof data.vodafoneCashNumber === 'string' &&
+              data.vodafoneCashNumber.length > 0
+                ? data.vodafoneCashNumber
+                : prev.vodafoneCashNumber,
+            vodafoneCashEnabled:
+              typeof data.vodafoneCashEnabled === 'boolean'
+                ? data.vodafoneCashEnabled
+                : prev.vodafoneCashEnabled,
+          }));
+        }
+        if (!cancelled) {
+          setCloudProfileReady(true);
+        }
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
+        } catch {
+          if (!cancelled) {
+            showToast('تعذّر مزامنة بيانات الحساب، حاول إعادة تسجيل الدخول');
+          }
+        }
+      }
+    };
+
+    void ensureProfile();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, showToast]);
+
+  // Live Firestore subscriptions scoped to authenticated verified user
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || !cloudProfileReady) {
+      return;
+    }
+
+    const uid = user.uid;
+
+    // 1. Platform config (/platform/config)
+    const unsubConfig = onSnapshot(
+      doc(db, 'platform', 'config'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setPlatformConfig({
+            feePercent:
+              typeof data.feePercent === 'number'
+                ? data.feePercent
+                : DEFAULT_FEE_PERCENT,
+            paymentInstructions:
+              typeof data.paymentInstructions === 'string'
+                ? data.paymentInstructions
+                : DEFAULT_PLATFORM_CONFIG.paymentInstructions,
+            adminName: typeof data.adminName === 'string' ? data.adminName : '',
+            adminPhone:
+              typeof data.adminPhone === 'string' ? data.adminPhone : '',
+            adminVodafoneCash:
+              typeof data.adminVodafoneCash === 'string'
+                ? data.adminVodafoneCash
+                : '',
+          });
+        } else {
+          setPlatformConfig(DEFAULT_PLATFORM_CONFIG);
+        }
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, 'platform/config');
+        } catch {
+          // Keep default platform config on read error
+        }
+      }
+    );
+
+    // 2. Craftsman bids (/users/{uid}/bids)
+    const bidsQuery = query(
+      collection(db, 'users', uid, 'bids'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    const unsubBids = onSnapshot(
+      bidsQuery,
+      (snap) => {
+        const rows: BidRequest[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            jobId: String(data.jobId ?? ''),
+            jobTitle: String(data.jobTitle ?? ''),
+            trade: String(data.trade ?? 'general'),
+            district: String(data.district ?? ''),
+            clientName: String(data.clientName ?? ''),
+            offeredAmount: Number(data.offeredAmount ?? 0),
+            estimatedStart: String(data.estimatedStart ?? ''),
+            note: String(data.note ?? ''),
+            status: (data.status as BidRequest['status']) ?? 'pending',
+            createdAt: String(data.createdAtLabel ?? 'الآن'),
+            feePercent:
+              typeof data.feePercent === 'number' ? data.feePercent : undefined,
+            feeAmount:
+              typeof data.feeAmount === 'number' ? data.feeAmount : undefined,
+            netAmount:
+              typeof data.netAmount === 'number' ? data.netAmount : undefined,
+          };
+        });
+        setCloudBids(rows);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.LIST,
+            `users/${uid}/bids`
+          );
+        } catch {
+          showToast('تعذّر تحميل طلباتك السحابية');
+        }
+      }
+    );
+
+    // 3. Craftsman wallet transactions (/users/{uid}/transactions)
+    const txQuery = query(
+      collection(db, 'users', uid, 'transactions'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    const unsubTx = onSnapshot(
+      txQuery,
+      (snap) => {
+        const rows: WalletTransaction[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            type: (data.type as WalletTransaction['type']) ?? 'earning',
+            title: String(data.title ?? ''),
+            subtitle: String(data.subtitle ?? ''),
+            amount: Number(data.amount ?? 0),
+            date: String(data.dateLabel ?? 'اليوم'),
+            status: (data.status as WalletTransaction['status']) ?? 'completed',
+          };
+        });
+        setCloudTransactions(rows);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.LIST,
+            `users/${uid}/transactions`
+          );
+        } catch {
+          showToast('تعذّر تحميل سجل المحفظة السحابي');
+        }
+      }
+    );
+
+    // 4. Platform fees ledger (/platformFees) — strictly scoped for non-admins
+    const feesQuery = isAdmin
+      ? query(collection(db, 'platformFees'), limit(50))
+      : query(
+          collection(db, 'platformFees'),
+          where('userId', '==', uid),
+          limit(50)
+        );
+    const unsubFees = onSnapshot(
+      feesQuery,
+      (snap) => {
+        const sorted = [...snap.docs].sort(
+          (a, b) =>
+            timestampToMs(b.data().createdAt) -
+            timestampToMs(a.data().createdAt)
+        );
+        const rows: PlatformFeeRecord[] = sorted.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            userId: String(data.userId ?? ''),
+            craftsmanName: String(data.craftsmanName ?? 'حرفي'),
+            bidId: String(data.bidId ?? d.id),
+            jobTitle: String(data.jobTitle ?? ''),
+            grossAmount: Number(data.grossAmount ?? 0),
+            feePercent: Number(data.feePercent ?? DEFAULT_FEE_PERCENT),
+            feeAmount: Number(data.feeAmount ?? 0),
+            netAmount: Number(data.netAmount ?? 0),
+            paymentStatus:
+              (data.paymentStatus as FeePaymentStatus) ?? 'pending_settlement',
+            paymentMethod:
+              (data.paymentMethod as FeePaymentMethod) ?? 'wallet_deduction',
+            settledNote: String(data.settledNote ?? ''),
+          };
+        });
+        setCloudFees(rows);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'platformFees');
+        } catch {
+          showToast('تعذّر تحميل سجل رسوم المنصة');
+        }
+      }
+    );
+
+    return () => {
+      unsubConfig();
+      unsubBids();
+      unsubTx();
+      unsubFees();
+    };
+  }, [authReady, user, cloudProfileReady, isAdmin, showToast]);
+
+  // Persist local preview state to localStorage
   useEffect(() => {
     try {
       window.localStorage.setItem(
@@ -115,22 +482,22 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEYS.bids, JSON.stringify(bids));
+      window.localStorage.setItem(STORAGE_KEYS.bids, JSON.stringify(localBids));
     } catch {
       // ignore storage quota errors
     }
-  }, [bids]);
+  }, [localBids]);
 
   useEffect(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.transactions,
-        JSON.stringify(transactions)
+        JSON.stringify(localTransactions)
       );
     } catch {
       // ignore storage quota errors
     }
-  }, [transactions]);
+  }, [localTransactions]);
 
   useEffect(() => {
     try {
@@ -169,14 +536,79 @@ export default function App() {
     }
   }, [settings.darkMode]);
 
-  const handleToggleAvailability = () => {
-    setSettings((prev) => {
-      const next = !prev.availableToday;
+  const syncProfileFields = useCallback(
+    async (partial: {
+      availableToday?: boolean;
+      vodafoneCashNumber?: string;
+      vodafoneCashEnabled?: boolean;
+      primaryTrade?: string;
+    }) => {
+      if (!user || !user.emailVerified || !cloudProfileReady) return;
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          ...partial,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.UPDATE,
+            `users/${user.uid}`
+          );
+        } catch {
+          showToast('تم الحفظ محلياً، وتعذّر تحديث بيانات الحساب سحابياً');
+        }
+      }
+    },
+    [user, cloudProfileReady, showToast]
+  );
+
+  const handleSignIn = useCallback(async () => {
+    setSigningIn(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
       showToast(
-        next ? 'أصبحت متاحاً لاستقبال الطلبات اليوم' : 'تم إيقاف استقبال الطلبات مؤقتاً'
+        `أهلاً بك ${cred.user.displayName?.split(' ')[0] || ''}، تم تسجيل الدخول بنجاح`
       );
-      return { ...prev, availableToday: next };
-    });
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code: unknown }).code)
+          : '';
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        showToast('تم إلغاء تسجيل الدخول');
+      } else if (code === 'auth/popup-blocked') {
+        showToast('المتصفح منع نافذة الدخول، يرجى السماح بالنوافذ المنبثقة');
+      } else {
+        showToast('تعذّر تسجيل الدخول بحساب Google، يرجى المحاولة مجدداً');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  }, [showToast]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOut(auth);
+      showToast('تم تسجيل الخروج بنجاح');
+    } catch {
+      showToast('تعذّر تسجيل الخروج');
+    }
+  }, [showToast]);
+
+  const handleToggleAvailability = () => {
+    const next = !settings.availableToday;
+    setSettings((prev) => ({ ...prev, availableToday: next }));
+    showToast(
+      next
+        ? 'أصبحت متاحاً لاستقبال الطلبات اليوم'
+        : 'تم إيقاف استقبال الطلبات مؤقتاً'
+    );
+    void syncProfileFields({ availableToday: next });
   };
 
   const handleToggleDarkMode = (darkMode: boolean) => {
@@ -186,6 +618,12 @@ export default function App() {
   const handleSaveSettings = (next: AppSettings) => {
     setSettings(next);
     showToast('تم حفظ إعدادات البرنامج وتحديث التفضيلات');
+    void syncProfileFields({
+      availableToday: next.availableToday,
+      vodafoneCashNumber: (next.vodafoneCashNumber || '').slice(0, 15),
+      vodafoneCashEnabled: next.vodafoneCashEnabled,
+      primaryTrade: (next.selectedTrades[0] || 'general').slice(0, 60),
+    });
   };
 
   const handleSaveVodafoneCash = (
@@ -202,6 +640,10 @@ export default function App() {
         ? 'تم حفظ وتفعيل حساب فودافون كاش للسحب التلقائي'
         : 'تم إيقاف تفعيل حساب فودافون كاش مؤقتاً'
     );
+    void syncProfileFields({
+      vodafoneCashNumber: vodafoneCashNumber.slice(0, 15),
+      vodafoneCashEnabled,
+    });
   };
 
   const handleAddTrade = (name: string) => {
@@ -249,7 +691,7 @@ export default function App() {
     showToast('تم حذف الوظيفة بنجاح');
   };
 
-  const handleSubmitBid = ({
+  const handleSubmitBid = async ({
     job,
     offeredAmount,
     estimatedStart,
@@ -260,26 +702,91 @@ export default function App() {
     estimatedStart: string;
     note: string;
   }) => {
+    const amount = Math.round(offeredAmount);
+    if (!Number.isFinite(amount) || amount < 100 || amount > 500000) {
+      showToast('قيمة العرض يجب أن تكون بين 100 و 500,000 ج.م');
+      return;
+    }
+
+    const bidId = `bid-${Date.now()}`;
+
+    if (isVerifiedSignedIn && user) {
+      if (!cloudProfileReady) {
+        showToast('جاري تجهيز الحساب السحابي، حاول بعد لحظات');
+        return;
+      }
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'bids', bidId), {
+          userId: user.uid,
+          jobId: toSafeId(job.id, `job-${Date.now()}`),
+          jobTitle: job.title.slice(0, 160),
+          trade: (job.trade || 'general').slice(0, 60),
+          district: (job.district || 'القاهرة').slice(0, 80),
+          clientName: (job.clientName || 'عميل').slice(0, 100),
+          offeredAmount: amount,
+          estimatedStart: (estimatedStart || 'اليوم').slice(0, 80),
+          note: (note || '').slice(0, 500),
+          status: 'pending',
+          feePercent: platformConfig.feePercent,
+          feeAmount: 0,
+          netAmount: amount,
+          createdAtLabel: 'الآن',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setApplyingJob(null);
+        showToast('تم إرسال عرضك وحفظه في حسابك بنجاح');
+      } catch (error) {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.CREATE,
+            `users/${user.uid}/bids/${bidId}`
+          );
+        } catch {
+          showToast('تعذّر إرسال العرض سحابياً، يرجى المحاولة مرة أخرى');
+        }
+      }
+      return;
+    }
+
     const newBid: BidRequest = {
-      id: `bid-${Date.now()}`,
+      id: bidId,
       jobId: job.id,
       jobTitle: job.title,
       trade: job.trade,
       district: job.district,
       clientName: job.clientName,
-      offeredAmount,
+      offeredAmount: amount,
       estimatedStart,
       note,
       status: 'pending',
       createdAt: 'الآن',
     };
-    setBids((prev) => [newBid, ...prev]);
+    setLocalBids((prev) => [newBid, ...prev]);
     setApplyingJob(null);
     showToast('تم إرسال عرضك بنجاح وإضافته إلى قسم طلباتي');
   };
 
-  const handleWithdrawBid = (bidId: string) => {
-    setBids((prev) => prev.filter((b) => b.id !== bidId));
+  const handleWithdrawBid = async (bidId: string) => {
+    if (isVerifiedSignedIn && user) {
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'bids', bidId));
+        showToast('تم سحب العرض بنجاح');
+      } catch (error) {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.DELETE,
+            `users/${user.uid}/bids/${bidId}`
+          );
+        } catch {
+          showToast('تعذّر سحب العرض (يمكن سحب العروض المعلقة فقط)');
+        }
+      }
+      return;
+    }
+    setLocalBids((prev) => prev.filter((b) => b.id !== bidId));
     showToast('تم سحب العرض بنجاح');
   };
 
@@ -287,7 +794,9 @@ export default function App() {
     setSavedJobIds((prev) => {
       const exists = prev.includes(jobId);
       showToast(
-        exists ? 'تمت إزالة الفرصة من المحفوظات' : 'تم حفظ الفرصة للرجوع إليها لاحقاً'
+        exists
+          ? 'تمت إزالة الفرصة من المحفوظات'
+          : 'تم حفظ الفرصة للرجوع إليها لاحقاً'
       );
       return exists ? prev.filter((id) => id !== jobId) : [...prev, jobId];
     });
@@ -295,11 +804,16 @@ export default function App() {
 
   const handleShareJob = async (job: Job) => {
     const priceText =
-      job.price !== null ? `${job.price.toLocaleString('en-US')} ج.م` : 'بعد المعاينة';
+      job.price !== null
+        ? `${job.price.toLocaleString('en-US')} ج.م`
+        : 'بعد المعاينة';
     const summary = `${job.title} — ${job.district} (${job.distanceKm} كم) · ${priceText}`;
     if (navigator.share) {
       try {
-        await navigator.share({ title: `علي نصر للمهن الحرفية — ${job.title}`, text: summary });
+        await navigator.share({
+          title: `علي نصر للمهن الحرفية — ${job.title}`,
+          text: summary,
+        });
         return;
       } catch {
         // user cancelled share dialog or unavailable — fallback to clipboard
@@ -354,10 +868,45 @@ export default function App() {
     setApplyingJob(fallbackJob);
   };
 
-  const handleAcceptBid = (bidId: string) => {
-    const bid = bids.find((b) => b.id === bidId);
+  const handleAcceptBid = async (bidId: string) => {
+    const bid = activeBids.find((b) => b.id === bidId);
     if (!bid) return;
-    setBids((prev) =>
+
+    if (isVerifiedSignedIn && user) {
+      const txId = `tx-pending-${Date.now()}`;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'users', user.uid, 'bids', bidId), {
+          status: 'accepted',
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'users', user.uid, 'transactions', txId), {
+          userId: user.uid,
+          type: 'earning',
+          title: bid.jobTitle.slice(0, 160),
+          subtitle: `دفعة حجز قيد التنفيذ · ${bid.clientName}`.slice(0, 200),
+          amount: bid.offeredAmount,
+          dateLabel: 'اليوم',
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+        showToast('تم قبول العرض وإضافة المبلغ كأرباح قيد التنفيذ');
+      } catch (error) {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.WRITE,
+            `users/${user.uid}/bids/${bidId}`
+          );
+        } catch {
+          showToast('تعذّر تحديث حالة العرض سحابياً');
+        }
+      }
+      return;
+    }
+
+    setLocalBids((prev) =>
       prev.map((b) => (b.id === bidId ? { ...b, status: 'accepted' } : b))
     );
     const pendingTx: WalletTransaction = {
@@ -369,50 +918,179 @@ export default function App() {
       date: 'اليوم',
       status: 'pending',
     };
-    setTransactions((prev) => [pendingTx, ...prev]);
+    setLocalTransactions((prev) => [pendingTx, ...prev]);
     showToast('تم قبول العرض وإضافة المبلغ كأرباح قيد التنفيذ');
   };
 
-  const handleCompleteBid = (bidId: string) => {
-    const bid = bids.find((b) => b.id === bidId);
+  const handleCompleteBid = async (
+    bidId: string,
+    paymentMethod: FeePaymentMethod,
+    settledNote: string
+  ) => {
+    const bid = activeBids.find((b) => b.id === bidId);
     if (!bid) return;
-    setBids((prev) =>
-      prev.map((b) => (b.id === bidId ? { ...b, status: 'completed' } : b))
+
+    const feePercent = platformConfig.feePercent;
+    const grossAmount = bid.offeredAmount;
+    const feeAmount = Math.round((grossAmount * feePercent) / 100);
+    const netAmount = grossAmount - feeAmount;
+
+    if (isVerifiedSignedIn && user) {
+      const uid = user.uid;
+      const craftsmanName = (
+        user.displayName?.trim() ||
+        user.email?.split('@')[0] ||
+        'حرفي'
+      ).slice(0, 100);
+
+      try {
+        const batch = writeBatch(db);
+        const bidRef = doc(db, 'users', uid, 'bids', bidId);
+        const feeRef = doc(db, 'platformFees', bidId);
+
+        batch.update(bidRef, {
+          status: 'completed',
+          feePercent,
+          feeAmount,
+          netAmount,
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.set(feeRef, {
+          userId: uid,
+          craftsmanName,
+          bidId,
+          jobTitle: bid.jobTitle.slice(0, 160),
+          grossAmount,
+          feePercent,
+          feeAmount,
+          netAmount,
+          paymentStatus: 'pending_settlement',
+          paymentMethod,
+          settledNote: settledNote.slice(0, 200),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        const existingPendingTx = cloudTransactions.find(
+          (tx) =>
+            tx.type === 'earning' &&
+            tx.status === 'pending' &&
+            tx.title === bid.jobTitle &&
+            tx.amount === grossAmount
+        );
+
+        if (existingPendingTx) {
+          batch.update(doc(db, 'users', uid, 'transactions', existingPendingTx.id), {
+            status: 'completed',
+            subtitle: `${bid.clientName} · ${bid.district}`.slice(0, 200),
+            dateLabel: 'اليوم',
+          });
+        } else {
+          batch.set(
+            doc(db, 'users', uid, 'transactions', `tx-done-${Date.now()}`),
+            {
+              userId: uid,
+              type: 'earning',
+              title: bid.jobTitle.slice(0, 160),
+              subtitle: `${bid.clientName} · ${bid.district}`.slice(0, 200),
+              amount: grossAmount,
+              dateLabel: 'اليوم',
+              status: 'completed',
+              createdAt: serverTimestamp(),
+            }
+          );
+        }
+
+        if (feeAmount > 0) {
+          batch.set(
+            doc(db, 'users', uid, 'transactions', `tx-fee-${Date.now()}`),
+            {
+              userId: uid,
+              type: 'fee',
+              title: `رسوم المنصة (${feePercent}%)`.slice(0, 160),
+              subtitle: bid.jobTitle.slice(0, 200),
+              amount: feeAmount,
+              dateLabel: 'اليوم',
+              status: 'completed',
+              createdAt: serverTimestamp(),
+            }
+          );
+        }
+
+        await batch.commit();
+        showToast(
+          `تم الإنجاز: صافي ${netAmount} ج.م لمحفظتك وتسجيل رسوم ${feeAmount} ج.م`
+        );
+      } catch (error) {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.WRITE,
+            `platformFees/${bidId}`
+          );
+        } catch {
+          showToast(
+            'تعذّر تسجيل الإنجاز والرسوم — تأكد من مطابقة نسبة الرسوم الحالية وحاول مجدداً'
+          );
+        }
+      }
+      return;
+    }
+
+    // Signed-out local preview mode
+    setLocalBids((prev) =>
+      prev.map((b) =>
+        b.id === bidId
+          ? { ...b, status: 'completed', feePercent, feeAmount, netAmount }
+          : b
+      )
     );
-    setTransactions((prev) => {
-      const existingPendingIdx = prev.findIndex(
+    setLocalTransactions((prev) => {
+      const next = [...prev];
+      const existingPendingIdx = next.findIndex(
         (tx) =>
           tx.type === 'earning' &&
           tx.status === 'pending' &&
           tx.title === bid.jobTitle
       );
       if (existingPendingIdx !== -1) {
-        const updated = [...prev];
-        updated[existingPendingIdx] = {
-          ...updated[existingPendingIdx],
+        next[existingPendingIdx] = {
+          ...next[existingPendingIdx],
           status: 'completed',
           subtitle: `${bid.clientName} · ${bid.district}`,
           date: 'اليوم',
         };
-        return updated;
-      }
-      return [
-        {
+      } else {
+        next.unshift({
           id: `tx-done-${Date.now()}`,
           type: 'earning',
           title: bid.jobTitle,
           subtitle: `${bid.clientName} · ${bid.district}`,
-          amount: bid.offeredAmount,
+          amount: grossAmount,
           date: 'اليوم',
           status: 'completed',
-        },
-        ...prev,
-      ];
+        });
+      }
+      if (feeAmount > 0) {
+        next.unshift({
+          id: `tx-fee-${Date.now() + 1}`,
+          type: 'fee',
+          title: `رسوم المنصة (${feePercent}%)`,
+          subtitle: bid.jobTitle,
+          amount: feeAmount,
+          date: 'اليوم',
+          status: 'completed',
+        });
+      }
+      return next;
     });
-    showToast(`تم تأكيد الإنجاز وإضافة ${bid.offeredAmount} ج.م لمحفظتك`);
+    showToast(
+      `تم الإنجاز محلياً (سجّل الدخول لحفظ الرسوم ${feeAmount} ج.م سحابياً)`
+    );
   };
 
-  const handleWithdrawFunds = ({
+  const handleWithdrawFunds = async ({
     amount,
     method,
     accountRef,
@@ -421,20 +1099,131 @@ export default function App() {
     method: PayoutMethod;
     accountRef: string;
   }) => {
+    const rounded = Math.round(amount);
+    const txId = `tx-wd-${Date.now()}`;
+
+    if (isVerifiedSignedIn && user) {
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'transactions', txId), {
+          userId: user.uid,
+          type: 'withdrawal',
+          title: `سحب إلى ${PAYOUT_NAMES[method]}`.slice(0, 160),
+          subtitle: accountRef.slice(0, 200),
+          amount: rounded,
+          dateLabel: 'اليوم',
+          status: 'completed',
+          createdAt: serverTimestamp(),
+        });
+        showToast(`تم تسجيل طلب سحب ${rounded} ج.م بنجاح`);
+      } catch (error) {
+        try {
+          handleFirestoreError(
+            error,
+            OperationType.CREATE,
+            `users/${user.uid}/transactions/${txId}`
+          );
+        } catch {
+          showToast('تعذّر تسجيل طلب السحب سحابياً');
+        }
+      }
+      return;
+    }
+
     const tx: WalletTransaction = {
-      id: `tx-wd-${Date.now()}`,
+      id: txId,
       type: 'withdrawal',
       title: `سحب إلى ${PAYOUT_NAMES[method]}`,
       subtitle: accountRef,
-      amount,
+      amount: rounded,
       date: 'اليوم',
       status: 'completed',
     };
-    setTransactions((prev) => [tx, ...prev]);
-    showToast(`تم إرسال طلب سحب ${amount} ج.م بنجاح`);
+    setLocalTransactions((prev) => [tx, ...prev]);
+    showToast(`تم إرسال طلب سحب ${rounded} ج.م بنجاح`);
   };
 
-  const pendingCount = bids.filter((b) => b.status === 'pending').length;
+  const handleUpdatePlatformConfig = async (next: PlatformConfig) => {
+    if (!isAdmin || !user) return;
+    try {
+      await setDoc(doc(db, 'platform', 'config'), {
+        feePercent: next.feePercent,
+        paymentInstructions: next.paymentInstructions.slice(0, 300),
+        adminName: (next.adminName ?? '').slice(0, 100),
+        adminPhone: (next.adminPhone ?? '').slice(0, 20),
+        adminVodafoneCash: (next.adminVodafoneCash ?? '').slice(0, 15),
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+      showToast('تم حفظ بيانات مدير المنصة ونسبة الرسوم بنجاح');
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.WRITE, 'platform/config');
+      } catch {
+        showToast('تعذّر تحديث بيانات المدير، تأكد من صلاحيات المدير');
+      }
+    }
+  };
+
+  const handleUpdateFeeNote = async (
+    feeId: string,
+    paymentMethod: FeePaymentMethod,
+    settledNote: string
+  ) => {
+    if (!isVerifiedSignedIn || !user) return;
+    try {
+      await updateDoc(doc(db, 'platformFees', feeId), {
+        paymentMethod,
+        settledNote: settledNote.slice(0, 200),
+        updatedAt: serverTimestamp(),
+      });
+      showToast('تم حفظ مرجع وطريقة السداد');
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `platformFees/${feeId}`
+        );
+      } catch {
+        showToast('تعذّر تحديث بيانات التسوية');
+      }
+    }
+  };
+
+  const handleAdminSettleFee = async (
+    feeId: string,
+    status: FeePaymentStatus,
+    note: string
+  ) => {
+    if (!isAdmin || !user) return;
+    try {
+      await updateDoc(doc(db, 'platformFees', feeId), {
+        paymentStatus: status,
+        settledNote: note.slice(0, 200),
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        status === 'paid'
+          ? 'تم تأكيد تحصيل الرسوم بنجاح'
+          : 'تم تسجيل إعفاء الرسوم'
+      );
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `platformFees/${feeId}`
+        );
+      } catch {
+        showToast('تعذّر تحديث حالة الرسوم');
+      }
+    }
+  };
+
+  const pendingCount = useMemo(
+    () => activeBids.filter((b) => b.status === 'pending').length,
+    [activeBids]
+  );
 
   const handleSelectTab = (tab: TabId) => {
     setActiveTab(tab);
@@ -448,165 +1237,251 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface transition-colors duration-150">
-      {quotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-      <AppHeader
-        activeTab={activeTab}
-        onSelectTab={handleSelectTab}
-        availableToday={settings.availableToday}
-        onToggleAvailability={handleToggleAvailability}
-        pendingCount={pendingCount}
-      />
-
-      <main className="flex-1 w-full max-w-6xl mx-auto px-5 lg:px-8 py-5 pb-28 lg:pb-12">
-        {activeTab === 'jobs' && (
-          <JobsView
-            jobs={jobs}
-            trades={trades}
-            bids={bids}
-            savedJobIds={savedJobIds}
-            settings={settings}
-            onOpenSettings={() => handleSelectTab('settings')}
-            onAddJob={() => {
-              setEditingJob(null);
-              setJobFormOpen(true);
-            }}
-            onEditJob={(job) => {
-              setEditingJob(job);
-              setJobFormOpen(true);
-            }}
-            onToggleSave={handleToggleSaveJob}
-            onShare={handleShareJob}
-            onTrackOnMap={(job) => handleTrackOnMap(job.id)}
-            onOpenApply={(job) => {
-              setSheetTab('bid');
-              setApplyingJob(job);
-            }}
-            onOpenDetailsSheet={(job) => {
-              setSheetTab('details');
-              setApplyingJob(job);
-            }}
-          />
-        )}
-
-        {activeTab === 'requests' && (
-          <RequestsView
-            bids={bids}
-            trades={trades}
-            onOpenBidSheet={handleOpenBidSheet}
-            onWithdrawBid={handleWithdrawBid}
-            onAcceptBid={handleAcceptBid}
-            onCompleteBid={handleCompleteBid}
-            onTrackOnMap={handleTrackOnMap}
-            onGoToJobs={() => handleSelectTab('jobs')}
-          />
-        )}
-
-        {activeTab === 'map' && (
-          <TrackingMapView
-            jobs={jobs}
-            bids={bids}
-            trades={trades}
-            darkMode={settings.darkMode}
-            initialTargetId={focusedMapItemId}
-            onClearInitialTarget={() => setFocusedMapItemId(null)}
-            onOpenJobSheet={(job) => {
-              setSheetTab('details');
-              setApplyingJob(job);
-            }}
-            onShowToast={showToast}
-          />
-        )}
-
-        {activeTab === 'wallet' && (
-          <WalletView
-            transactions={transactions}
-            vodafoneCashNumber={settings.vodafoneCashNumber}
-            vodafoneCashEnabled={settings.vodafoneCashEnabled}
-            onSaveVodafoneCash={handleSaveVodafoneCash}
-            onWithdraw={handleWithdrawFunds}
-          />
-        )}
-
-        {activeTab === 'settings' && (
-          <SettingsView
-            settings={settings}
-            trades={trades}
-            onAddTrade={handleAddTrade}
-            onDeleteTrade={handleDeleteTrade}
-            onSaveSettings={handleSaveSettings}
-            onSaveVodafoneCash={handleSaveVodafoneCash}
-            onToggleDarkMode={handleToggleDarkMode}
-          />
-        )}
-      </main>
-
-      <BottomNav
-        activeTab={activeTab}
-        onSelectTab={handleSelectTab}
-        pendingCount={pendingCount}
-      />
-
-      <ApplySheet
-        job={applyingJob}
-        trades={trades}
-        initialTab={sheetTab}
-        existingBid={
-          applyingJob
-            ? bids.find(
-                (b) => b.jobId === applyingJob.id && b.status !== 'rejected'
-              )
-            : undefined
-        }
-        onClose={() => setApplyingJob(null)}
-        onSubmitBid={handleSubmitBid}
-        onWithdrawBid={handleWithdrawBid}
-        onTrackOnMap={(job) => handleTrackOnMap(job.id)}
-      />
-
-      <JobFormSheet
-        open={jobFormOpen}
-        editingJob={editingJob}
-        trades={trades}
-        onClose={() => {
-          setJobFormOpen(false);
-          setEditingJob(null);
-        }}
-        onSave={handleSaveJob}
-        onDelete={handleDeleteJob}
-      />
-
-      {/* Toast Feedback */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 lg:bottom-6 inset-x-0 z-50 flex justify-center px-5 pointer-events-none"
-        >
-          <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-light-inverse-surface dark:bg-dark-surface-container-highest text-light-inverse-on-surface dark:text-dark-on-surface shadow-lg font-body font-medium text-[13px] animate-fade-in">
-            <CheckCircle2
-              className="w-4 h-4 text-light-inverse-primary dark:text-dark-primary shrink-0"
-              aria-hidden="true"
-            />
-            <span>{toast}</span>
+    <ErrorBoundary>
+      <div className="min-h-screen flex flex-col bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface transition-colors duration-150">
+        {quotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner,
+              visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+        <AppHeader
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          availableToday={settings.availableToday}
+          onToggleAvailability={handleToggleAvailability}
+          pendingCount={pendingCount}
+          user={user}
+          signingIn={signingIn}
+          onSignIn={() => {
+            void handleSignIn();
+          }}
+          onSignOut={() => {
+            void handleSignOut();
+          }}
+        />
+
+        <main className="flex-1 w-full max-w-6xl mx-auto px-5 lg:px-8 py-5 pb-28 lg:pb-12">
+          {activeTab === 'jobs' && (
+            <JobsView
+              jobs={jobs}
+              trades={trades}
+              bids={activeBids}
+              savedJobIds={savedJobIds}
+              settings={settings}
+              onOpenSettings={() => handleSelectTab('settings')}
+              onAddJob={() => {
+                setEditingJob(null);
+                setJobFormOpen(true);
+              }}
+              onEditJob={(job) => {
+                setEditingJob(job);
+                setJobFormOpen(true);
+              }}
+              onToggleSave={handleToggleSaveJob}
+              onShare={handleShareJob}
+              onTrackOnMap={(job) => handleTrackOnMap(job.id)}
+              onOpenApply={(job) => {
+                setSheetTab('bid');
+                setApplyingJob(job);
+              }}
+              onOpenDetailsSheet={(job) => {
+                setSheetTab('details');
+                setApplyingJob(job);
+              }}
+            />
+          )}
+
+          {activeTab === 'requests' && (
+            <div className="flex flex-col gap-4">
+              <AuthBanner
+                user={user}
+                authReady={authReady}
+                isAdmin={isAdmin}
+                signingIn={signingIn}
+                onSignIn={() => {
+                  void handleSignIn();
+                }}
+                onSignOut={() => {
+                  void handleSignOut();
+                }}
+              />
+              <RequestsView
+                bids={activeBids}
+                trades={trades}
+                feePercent={platformConfig.feePercent}
+                adminName={platformConfig.adminName}
+                adminPhone={platformConfig.adminPhone}
+                adminVodafoneCash={platformConfig.adminVodafoneCash}
+                onOpenBidSheet={handleOpenBidSheet}
+                onWithdrawBid={(bidId) => {
+                  void handleWithdrawBid(bidId);
+                }}
+                onAcceptBid={(bidId) => {
+                  void handleAcceptBid(bidId);
+                }}
+                onCompleteBid={(bidId, paymentMethod, settledNote) => {
+                  void handleCompleteBid(bidId, paymentMethod, settledNote);
+                }}
+                onTrackOnMap={handleTrackOnMap}
+                onGoToJobs={() => handleSelectTab('jobs')}
+              />
+            </div>
+          )}
+
+          {activeTab === 'map' && (
+            <TrackingMapView
+              jobs={jobs}
+              bids={activeBids}
+              trades={trades}
+              darkMode={settings.darkMode}
+              initialTargetId={focusedMapItemId}
+              onClearInitialTarget={() => setFocusedMapItemId(null)}
+              onOpenJobSheet={(job) => {
+                setSheetTab('details');
+                setApplyingJob(job);
+              }}
+              onShowToast={showToast}
+            />
+          )}
+
+          {activeTab === 'wallet' && (
+            <div className="flex flex-col gap-4">
+              <AuthBanner
+                user={user}
+                authReady={authReady}
+                isAdmin={isAdmin}
+                signingIn={signingIn}
+                onSignIn={() => {
+                  void handleSignIn();
+                }}
+                onSignOut={() => {
+                  void handleSignOut();
+                }}
+              />
+              <WalletView
+                transactions={activeTransactions}
+                vodafoneCashNumber={settings.vodafoneCashNumber}
+                vodafoneCashEnabled={settings.vodafoneCashEnabled}
+                onSaveVodafoneCash={handleSaveVodafoneCash}
+                onWithdraw={(payload) => {
+                  void handleWithdrawFunds(payload);
+                }}
+                isSignedIn={isVerifiedSignedIn}
+                isAdmin={isAdmin}
+                platformConfig={platformConfig}
+                fees={cloudFees}
+                onSignIn={() => {
+                  void handleSignIn();
+                }}
+                onUpdateConfig={handleUpdatePlatformConfig}
+                onUpdateFeeNote={handleUpdateFeeNote}
+                onAdminSettleFee={handleAdminSettleFee}
+              />
+            </div>
+          )}
+
+          {activeTab === 'settings' && (
+            <div className="flex flex-col gap-4">
+              <AuthBanner
+                user={user}
+                authReady={authReady}
+                isAdmin={isAdmin}
+                signingIn={signingIn}
+                onSignIn={() => {
+                  void handleSignIn();
+                }}
+                onSignOut={() => {
+                  void handleSignOut();
+                }}
+              />
+              <SettingsView
+                settings={settings}
+                trades={trades}
+                onAddTrade={handleAddTrade}
+                onDeleteTrade={handleDeleteTrade}
+                onSaveSettings={handleSaveSettings}
+                onSaveVodafoneCash={handleSaveVodafoneCash}
+                onToggleDarkMode={handleToggleDarkMode}
+              />
+            </div>
+          )}
+        </main>
+
+        <BottomNav
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          pendingCount={pendingCount}
+        />
+
+        <ApplySheet
+          job={applyingJob}
+          trades={trades}
+          initialTab={sheetTab}
+          existingBid={
+            applyingJob
+              ? activeBids.find(
+                  (b) => b.jobId === applyingJob.id && b.status !== 'rejected'
+                )
+              : undefined
+          }
+          onClose={() => setApplyingJob(null)}
+          onSubmitBid={(payload) => {
+            void handleSubmitBid(payload);
+          }}
+          onWithdrawBid={(bidId) => {
+            void handleWithdrawBid(bidId);
+          }}
+          onTrackOnMap={(job) => handleTrackOnMap(job.id)}
+        />
+
+        <JobFormSheet
+          open={jobFormOpen}
+          editingJob={editingJob}
+          trades={trades}
+          onClose={() => {
+            setJobFormOpen(false);
+            setEditingJob(null);
+          }}
+          onSave={handleSaveJob}
+          onDelete={handleDeleteJob}
+        />
+
+        {/* Toast Feedback */}
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-20 lg:bottom-6 inset-x-0 z-50 flex justify-center px-5 pointer-events-none"
+          >
+            <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-light-inverse-surface dark:bg-dark-surface-container-highest text-light-inverse-on-surface dark:text-dark-on-surface shadow-lg font-body font-medium text-[13px] animate-fade-in">
+              {toast.includes('رسوم') ? (
+                <Receipt
+                  className="w-4 h-4 text-light-inverse-primary dark:text-dark-primary shrink-0"
+                  aria-hidden="true"
+                />
+              ) : (
+                <CheckCircle2
+                  className="w-4 h-4 text-light-inverse-primary dark:text-dark-primary shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              <span>{toast}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </ErrorBoundary>
   );
 }

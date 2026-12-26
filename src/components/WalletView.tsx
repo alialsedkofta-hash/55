@@ -6,9 +6,17 @@ import {
   X,
   CheckCircle2,
 } from 'lucide-react';
-import type { PayoutMethod, WalletTransaction } from '../types/hirfa';
+import type {
+  FeePaymentMethod,
+  FeePaymentStatus,
+  PayoutMethod,
+  PlatformConfig,
+  PlatformFeeRecord,
+  WalletTransaction,
+} from '../types/hirfa';
 import { formatCurrencyEGP } from '../utils/format';
 import { VodafoneCashCard } from './VodafoneCashCard';
+import { PlatformFeesSection } from './PlatformFeesSection';
 
 interface WalletViewProps {
   transactions: WalletTransaction[];
@@ -20,6 +28,22 @@ interface WalletViewProps {
     method: PayoutMethod;
     accountRef: string;
   }) => void;
+  isSignedIn: boolean;
+  isAdmin: boolean;
+  platformConfig: PlatformConfig;
+  fees: PlatformFeeRecord[];
+  onSignIn: () => void;
+  onUpdateConfig: (next: PlatformConfig) => Promise<void>;
+  onUpdateFeeNote: (
+    feeId: string,
+    paymentMethod: FeePaymentMethod,
+    settledNote: string
+  ) => Promise<void>;
+  onAdminSettleFee: (
+    feeId: string,
+    status: FeePaymentStatus,
+    note: string
+  ) => Promise<void>;
 }
 
 const PAYOUT_LABELS: Record<PayoutMethod, string> = {
@@ -34,6 +58,14 @@ export function WalletView({
   vodafoneCashEnabled,
   onSaveVodafoneCash,
   onWithdraw,
+  isSignedIn,
+  isAdmin,
+  platformConfig,
+  fees,
+  onSignIn,
+  onUpdateConfig,
+  onUpdateFeeNote,
+  onAdminSettleFee,
 }: WalletViewProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [amount, setAmount] = useState('');
@@ -43,6 +75,7 @@ export function WalletView({
 
   const totals = useMemo(() => {
     let earnedCompleted = 0;
+    let totalFees = 0;
     let withdrawn = 0;
     let pending = 0;
 
@@ -51,13 +84,15 @@ export function WalletView({
         earnedCompleted += tx.amount;
       } else if (tx.type === 'earning' && tx.status === 'pending') {
         pending += tx.amount;
+      } else if (tx.type === 'fee') {
+        totalFees += tx.amount;
       } else if (tx.type === 'withdrawal') {
         withdrawn += tx.amount;
       }
     });
 
-    const available = Math.max(0, earnedCompleted - withdrawn);
-    return { available, pending, earnedCompleted };
+    const available = Math.max(0, earnedCompleted - totalFees - withdrawn);
+    return { available, pending, earnedCompleted, totalFees };
   }, [transactions]);
 
   const handleOpenWithdraw = () => {
@@ -146,6 +181,15 @@ export function WalletView({
               </div>
             </div>
 
+            {totals.totalFees > 0 && (
+              <div className="flex items-center justify-between text-[12px] font-body opacity-90 pt-2 border-t border-white/15">
+                <span>إجمالي رسوم المنصة المسجّلة</span>
+                <span className="font-bold tabular-nums">
+                  - {formatCurrencyEGP(totals.totalFees)}
+                </span>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={handleOpenWithdraw}
@@ -175,58 +219,91 @@ export function WalletView({
             </span>
           </div>
 
-          <div className="flex flex-col divide-y divide-light-outline-variant/60 dark:divide-dark-outline-variant">
-            {transactions.map((tx) => {
-              const isEarning = tx.type === 'earning';
-              return (
-                <div
-                  key={tx.id}
-                  className="py-3 flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
+          {transactions.length === 0 ? (
+            <div className="py-8 px-4 flex flex-col items-center text-center gap-2">
+              <WalletIcon
+                className="w-9 h-9 text-light-on-surface-variant dark:text-dark-on-surface-variant opacity-70"
+                aria-hidden="true"
+              />
+              <p className="font-title font-semibold text-[15px] text-light-on-surface dark:text-dark-on-surface">
+                لا توجد معاملات مسجّلة بعد
+              </p>
+              <p className="font-body text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                عند قبول عرض أو إتمام عمل ستظهر أرباحك ورسوم الخدمة والسحوبات هنا تلقائياً.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col divide-y divide-light-outline-variant/60 dark:divide-dark-outline-variant">
+              {transactions.map((tx) => {
+                const isEarning = tx.type === 'earning';
+                const isFee = tx.type === 'fee';
+                return (
+                  <div
+                    key={tx.id}
+                    className="py-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0 ${
+                          isEarning
+                            ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-primary dark:text-dark-primary'
+                            : isFee
+                            ? 'bg-light-error-container/70 dark:bg-dark-error-container/50 text-light-tertiary dark:text-dark-tertiary'
+                            : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                        }`}
+                      >
+                        {isEarning ? (
+                          <ArrowDownLeft className="w-5 h-5" aria-hidden="true" />
+                        ) : (
+                          <ArrowUpRight className="w-5 h-5" aria-hidden="true" />
+                        )}
+                      </span>
+
+                      <div className="flex flex-col gap-0.5 min-w-0">
+                        <span className="font-body font-bold text-[14px] text-light-on-surface dark:text-dark-on-surface truncate">
+                          {tx.title}
+                        </span>
+                        <span className="font-body text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                          {tx.subtitle} · {tx.date}
+                          {tx.status === 'pending' ? ' · معلق' : ''}
+                          {isFee ? ' · رسوم منصة' : ''}
+                        </span>
+                      </div>
+                    </div>
+
                     <span
-                      className={`w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0 ${
+                      className={`font-title font-semibold text-[15px] tabular-nums whitespace-nowrap shrink-0 ${
                         isEarning
-                          ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-primary dark:text-dark-primary'
-                          : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                          ? tx.status === 'pending'
+                            ? 'text-warning'
+                            : 'text-success'
+                          : isFee
+                          ? 'text-light-tertiary dark:text-dark-tertiary'
+                          : 'text-light-on-surface dark:text-dark-on-surface'
                       }`}
                     >
-                      {isEarning ? (
-                        <ArrowDownLeft className="w-5 h-5" aria-hidden="true" />
-                      ) : (
-                        <ArrowUpRight className="w-5 h-5" aria-hidden="true" />
-                      )}
+                      {isEarning ? '+' : '-'}
+                      {formatCurrencyEGP(tx.amount)}
                     </span>
-
-                    <div className="flex flex-col gap-0.5 min-w-0">
-                      <span className="font-body font-bold text-[14px] text-light-on-surface dark:text-dark-on-surface truncate">
-                        {tx.title}
-                      </span>
-                      <span className="font-body text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                        {tx.subtitle} · {tx.date}
-                        {tx.status === 'pending' ? ' · معلق' : ''}
-                      </span>
-                    </div>
                   </div>
-
-                  <span
-                    className={`font-title font-semibold text-[15px] tabular-nums whitespace-nowrap shrink-0 ${
-                      isEarning
-                        ? tx.status === 'pending'
-                          ? 'text-warning'
-                          : 'text-success'
-                        : 'text-light-on-surface dark:text-dark-on-surface'
-                    }`}
-                  >
-                    {isEarning ? '+' : '-'}
-                    {formatCurrencyEGP(tx.amount)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       </div>
+
+      {/* Platform Fee Ledger & Admin Collection Controls */}
+      <PlatformFeesSection
+        isSignedIn={isSignedIn}
+        isAdmin={isAdmin}
+        platformConfig={platformConfig}
+        fees={fees}
+        onSignIn={onSignIn}
+        onUpdateConfig={onUpdateConfig}
+        onUpdateFeeNote={onUpdateFeeNote}
+        onAdminSettleFee={onAdminSettleFee}
+      />
 
       {/* Withdraw Bottom Sheet */}
       {sheetOpen && (
